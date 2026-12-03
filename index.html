@@ -992,6 +992,12 @@ input  { font-family: inherit; color: var(--text); }
 }
 .seat-list li { padding: .12rem 0; }
 .seating-actions { display: flex; gap: .6rem; justify-content: center; align-items: center; flex-wrap: wrap; }
+.draft-fields { display: flex; flex-wrap: wrap; gap: .75rem; margin: .75rem 0; }
+.draft-fields label { display: flex; flex-direction: column; gap: .3rem; font-size: .8rem; flex: 1 1 180px; }
+.draft-note { font-size: .85rem; color: var(--muted); margin: .75rem 0; }
+.draft-table-wrap { overflow-x: auto; margin: .75rem 0; }
+.draft-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.draft-table th, .draft-table td { text-align: left; padding: .5rem; border-bottom: 1px solid var(--border); }
 
 #tmm-display-frame-wrap { position: fixed; inset: 0; z-index: 400; background: var(--bg); }
 #tmm-display-frame-wrap iframe { width: 100%; height: 100%; border: 0; display: block; }
@@ -1768,6 +1774,48 @@ input  { font-family: inherit; color: var(--text); }
     </div>
   </div>
 
+  <div class="setup-card" id="tmm-draft-card">
+    <label><input type="checkbox" id="draft-enabled"> Use optional draft helper</label>
+    <div id="draft-helper" class="hidden">
+      <p class="draft-note">One pick per player, then pass together. Suggested cube setup: 3 packs of 15 cards per player. For sealed boosters, count only draftable cards (exclude tokens, ads, or anything removed before drafting).</p>
+      <div class="draft-fields">
+        <label>Cube / booster name
+          <input id="draft-name" class="name-input" maxlength="80" value="Tolkien cube">
+        </label>
+        <label>Cards in each pack (comma-separated)
+          <input id="draft-packs" class="name-input" value="15, 15, 15" aria-describedby="draft-plan">
+        </label>
+        <label>Available draftable cards (optional)
+          <input id="draft-available" type="number" class="name-input" min="1" step="1" placeholder="e.g. 360">
+        </label>
+        <label>First pack passes
+          <select id="draft-direction" class="tourn-select">
+            <option value="left">Left (next clockwise seat)</option>
+            <option value="right">Right (previous clockwise seat)</option>
+          </select>
+        </label>
+      </div>
+      <p id="draft-plan" class="draft-note" role="status"></p>
+      <p class="draft-note">Seats run clockwise in roster order; use Draft Seating above to randomize before starting. Each new pack reverses direction. Starting locks this draft's seating and settings until New draft.</p>
+      <button id="draft-start" class="tmm-tool-btn">Start draft</button>
+      <div id="draft-progress" class="hidden">
+        <p id="draft-status" role="status"></p>
+        <p id="draft-counts" class="draft-note"></p>
+        <div class="draft-table-wrap">
+          <table class="draft-table" aria-label="Draft seating and pack passing">
+            <thead><tr><th>Seat / player</th><th>Current pack opened by</th><th>Pass to</th></tr></thead>
+            <tbody id="draft-seats"></tbody>
+          </table>
+        </div>
+        <div class="seating-actions">
+          <button id="draft-prev" class="tmm-tool-btn">Previous pick</button>
+          <button id="draft-next" class="tmm-tool-btn">Everyone picked - pass packs</button>
+          <button id="draft-reset" class="tmm-tool-btn">New draft</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Format/Rounds setup (shown before tournament starts) -->
   <div class="setup-card" id="tourn-setup-card">
     <h3>Tournament Settings</h3>
@@ -2232,6 +2280,145 @@ function loadTournamentState() {
 let TOURNAMENT = loadTournamentState();  // always either null or an already-started tournament
 let tmmRosterDraft = [];
 let tmmRosterSeated = false;  // roster order is a drawn draft seating (round 1 pairs across the table)
+const DRAFT_KEY = 'idtapthat_draft';
+
+function draftConfigError(config) {
+  const sizes = config.packSizes.split(',').map(s => Number(s.trim()));
+  if (!sizes.length || sizes.length > 100 || sizes.some(n => !Number.isInteger(n) || n < 1 || n > 1000)) {
+    return 'Enter 1 to 100 pack sizes, each a whole number from 1 to 1000 (e.g. 15, 15, 15).';
+  }
+  if (config.available.trim() && (!Number.isSafeInteger(Number(config.available)) || Number(config.available) < 1)) {
+    return 'Available cards must be a positive whole number, or leave it blank.';
+  }
+  return '';
+}
+
+function loadDraftHelper() {
+  const defaults = { enabled: false, name: 'Tolkien cube', packSizes: '15, 15, 15', available: '', direction: 'left', session: null };
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (!raw) return defaults;
+    const state = JSON.parse(raw);
+    if (!state || typeof state.enabled !== 'boolean'
+      || !['name', 'packSizes', 'available'].every(k => typeof state[k] === 'string')
+      || !['left', 'right'].includes(state.direction)) throw new Error('Invalid draft settings');
+    if (state.session !== null) {
+      const s = state.session;
+      const total = state.packSizes.split(',').reduce((sum, n) => sum + Number(n), 0);
+      if (draftConfigError(state) || !s || !Array.isArray(s.players) || s.players.length < 2
+        || s.players.some(p => !p || typeof p.name !== 'string')
+        || !Number.isInteger(s.step) || s.step < 0 || s.step > total) throw new Error('Invalid draft progress');
+    }
+    return state;
+  } catch (e) {
+    alert('Could not restore the draft helper. Please configure a new draft.');
+    return defaults;
+  }
+}
+
+let draftHelper = loadDraftHelper();
+if (!TOURNAMENT?.started && draftHelper.session) {
+  tmmRosterDraft = draftHelper.session.players.map((p, i) => ({ name: p.name, color: PALETTE[i % PALETTE.length] }));
+  tmmRosterSeated = draftHelper.session.seated === true;
+}
+
+function saveDraftHelper() {
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draftHelper));
+  } catch (e) {
+    alert('Could not save draft progress. Keep this page open; progress may be lost on reload.');
+  }
+}
+
+function draftPlayers() {
+  return draftHelper.session?.players || (TOURNAMENT?.started ? TOURNAMENT.players : tmmRosterDraft);
+}
+
+function draftPosition() {
+  const sizes = draftHelper.packSizes.split(',').map(Number);
+  let pick = draftHelper.session.step;
+  let pack = 0;
+  while (pack < sizes.length && pick >= sizes[pack]) pick -= sizes[pack++];
+  return {
+    pack, pick, sizes,
+    total: sizes.reduce((sum, n) => sum + n, 0),
+    direction: (draftHelper.direction === 'left' ? 1 : -1) * (pack % 2 ? -1 : 1),
+  };
+}
+
+function renderDraftHelper() {
+  document.getElementById('draft-enabled').checked = draftHelper.enabled;
+  document.getElementById('draft-helper').classList.toggle('hidden', !draftHelper.enabled);
+  const active = !!draftHelper.session;
+  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
+    const input = document.getElementById(id);
+    input.value = draftHelper[field];
+    input.disabled = active;
+  }
+  const players = draftPlayers();
+  const error = draftConfigError(draftHelper);
+  const sizes = draftHelper.packSizes.split(',').map(Number);
+  const perPlayer = sizes.reduce((sum, n) => sum + n, 0);
+  const needed = players.length * perPlayer;
+  const available = draftHelper.available.trim() ? Number(draftHelper.available) : null;
+  const shortage = available !== null && available < needed;
+  document.getElementById('draft-plan').textContent = error || `${players.length} players: prepare ${players.length * sizes.length} packs (${sizes.length} per player), ${needed} draftable cards total. Each player finishes with ${perPlayer} cards.`
+    + (available === null ? '' : shortage ? ` Short by ${needed - available} cards; add cards or reduce pack sizes.` : ` ${available - needed} cards remain unused.`)
+    + (players.length < 2 ? ' Add at least 2 players to start.' : '');
+  document.getElementById('draft-start').classList.toggle('hidden', active);
+  document.getElementById('draft-start').disabled = !!error || shortage || players.length < 2;
+  document.getElementById('draft-progress').classList.toggle('hidden', !active);
+  if (!active) return;
+
+  const { pack, pick, total, direction } = draftPosition();
+  const step = draftHelper.session.step;
+  const complete = step === total;
+  const remaining = complete ? 0 : sizes[pack] - pick;
+  const passName = direction === 1 ? 'left / clockwise' : 'right / counterclockwise';
+  document.getElementById('draft-status').textContent = complete
+    ? `${draftHelper.name || 'Draft'} complete! Each player has ${total} drafted cards.`
+    : `${draftHelper.name || 'Draft'} - Pack ${pack + 1} of ${sizes.length}, pick ${pick + 1} of ${sizes[pack]}. ${pick === 0 ? `Open a new ${sizes[pack]}-card pack each.` : `This pack has passed ${pick} time(s), completing ${Math.floor(pick / players.length)} full lap(s).`} Pass ${passName}.`;
+  document.getElementById('draft-counts').textContent = complete
+    ? 'No cards remain in packs. Ready to build decks; basic lands added for deckbuilding are not included in these counts.'
+    : `Before this pick: ${remaining} cards in the pack, ${step} cards in each player's drafted pool. After picking: ${remaining - 1} in the pack, ${step + 1} in the pool. ${remaining > 1 ? `Pass ${remaining - 1} cards; that is also the size of the pack you receive next.` : 'Pack empty - do not pass it.'}`;
+  document.getElementById('draft-seats').innerHTML = players.map((p, i) => {
+    const origin = (i - direction * pick % players.length + players.length) % players.length;
+    const target = (i + direction + players.length) % players.length;
+    return `<tr><td>${i + 1}. ${escapeHtml(p.name)}</td><td>${complete ? '-' : `${origin + 1}. ${escapeHtml(players[origin].name)}`}</td><td>${complete || remaining === 1 ? '-' : `${target + 1}. ${escapeHtml(players[target].name)}`}</td></tr>`;
+  }).join('');
+  document.getElementById('draft-prev').disabled = step === 0;
+  document.getElementById('draft-next').disabled = complete;
+  document.getElementById('draft-next').textContent = remaining === 1
+    ? pack === sizes.length - 1 ? 'Everyone picked - finish draft' : 'Everyone picked - open next pack'
+    : 'Everyone picked - pass packs';
+}
+
+function startDraftHelper() {
+  const error = draftConfigError(draftHelper);
+  if (error) { alert(error); return; }
+  const players = draftPlayers();
+  if (players.length < 2) { alert('Add at least 2 players before drafting.'); return; }
+  const needed = players.length * draftHelper.packSizes.split(',').reduce((sum, n) => sum + Number(n), 0);
+  if (draftHelper.available.trim() && Number(draftHelper.available) < needed) {
+    alert(`This draft needs ${needed} draftable cards. Add cards or reduce pack sizes.`);
+    return;
+  }
+  draftHelper.session = {
+    players: players.map(p => ({ name: p.name })),
+    seated: TOURNAMENT?.started ? TOURNAMENT.seated : tmmRosterSeated,
+    step: 0,
+  };
+  saveDraftHelper();
+  renderDraftHelper();
+}
+
+function advanceDraftPick(delta) {
+  if (!draftHelper.session) return;
+  const { total } = draftPosition();
+  draftHelper.session.step = Math.max(0, Math.min(total, draftHelper.session.step + delta));
+  saveDraftHelper();
+  renderDraftHelper();
+}
 
 function saveTournamentState() {
   try {
@@ -2525,6 +2712,7 @@ function printCurrentPairings() {
 
 /* ---- Roster builder (pre-launch) ---- */
 function renderTmmRoster() {
+  renderDraftHelper();
   document.getElementById('tmm-roster-count').textContent = tmmRosterDraft.length;
   document.getElementById('tmm-seated-note').style.display = tmmRosterSeated ? '' : 'none';
   document.getElementById('tmm-seating-btn').disabled = tmmRosterDraft.length < 2;
@@ -2570,6 +2758,7 @@ function updateModeScreenTmmHint() {
 
 /* ---- Render ---- */
 function renderTMM() {
+  renderDraftHelper();
   const roundLabelSub = document.getElementById('tourn-round-label');
   const endEarlyBtn   = document.getElementById('tourn-end-early-btn');
 
@@ -4264,6 +4453,29 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('tmm-print-btn').addEventListener('click', printCurrentPairings);
   document.getElementById('tourn-bestof-sel').addEventListener('change', renderTMM);
+
+  renderDraftHelper();
+  document.getElementById('draft-enabled').addEventListener('change', e => {
+    draftHelper.enabled = e.target.checked;
+    saveDraftHelper();
+    renderDraftHelper();
+  });
+  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
+    document.getElementById(id).addEventListener('input', e => {
+      draftHelper[field] = e.target.value;
+      saveDraftHelper();
+      renderDraftHelper();
+    });
+  }
+  document.getElementById('draft-start').addEventListener('click', startDraftHelper);
+  document.getElementById('draft-prev').addEventListener('click', () => advanceDraftPick(-1));
+  document.getElementById('draft-next').addEventListener('click', () => advanceDraftPick(1));
+  document.getElementById('draft-reset').addEventListener('click', () => {
+    if (!confirm('Clear draft progress and unlock settings? Tournament results will not change.')) return;
+    draftHelper.session = null;
+    saveDraftHelper();
+    renderDraftHelper();
+  });
 
   // Match timer
   document.getElementById('tmm-timer-toggle-btn').addEventListener('click', toggleMatchTimerCard);
