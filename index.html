@@ -1896,6 +1896,23 @@ input  { font-family: inherit; color: var(--text); }
 
   <!-- Actions -->
   <div class="tourn-actions-wrap" id="tourn-actions"></div>
+  <div class="setup-card hidden" id="tmm-deciders-card">
+    <h3>Placement deciders</h3>
+    <p class="draft-note">Optional extra duels for selected players. The winner takes the chosen place, the loser the next place. Scheduled-round records and points stay unchanged. Finish all deciders before finishing the event.</p>
+    <div class="draft-fields">
+      <label>Place at stake
+        <select id="decider-place" class="tourn-select"></select>
+      </label>
+      <label>First player
+        <select id="decider-a" class="tourn-select"></select>
+      </label>
+      <label>Second player
+        <select id="decider-b" class="tourn-select"></select>
+      </label>
+    </div>
+    <button id="decider-add" class="tmm-tool-btn">Add placement decider</button>
+    <div id="decider-matches"></div>
+  </div>
 
   <!-- Pre-start buttons -->
   <div id="tourn-start-actions" style="display:flex;flex-direction:column;align-items:center;gap:.75rem;width:100%;max-width:580px">
@@ -2511,8 +2528,92 @@ function computeStandings() {
 /* ---- Final ranking: points, then opponents' match-win %, game-win %,
    opponents' game-win %. Remaining ties keep roster order. ---- */
 function rankStandings(stats) {
-  return [...stats].sort((a, b) =>
+  const ranked = [...stats].sort((a, b) =>
     b.points - a.points || b.omw - a.omw || b.gwp - a.gwp || b.ogw - a.ogw || a._i - b._i);
+  if (!scheduledTournamentComplete()) return ranked;
+  const decided = (TOURNAMENT.deciders || []).filter(d => d.result);
+  const reserved = new Map();
+  decided.forEach(d => d.result.placement.forEach((player, i) => reserved.set(d.place - 1 + i, stats[player])));
+  const assigned = new Set([...reserved.values()].map(p => p._i));
+  const remaining = ranked.filter(p => !assigned.has(p._i));
+  return ranked.map((p, i) => reserved.get(i) || remaining.shift());
+}
+
+function scheduledTournamentComplete() {
+  if (!TOURNAMENT?.started) return false;
+  const tables = TOURNAMENT.rounds[TOURNAMENT.currentRound - 1] || [];
+  return tables.length > 0 && tables.every(t => t.result)
+    && ((TOURNAMENT.format === 'swiss' && TOURNAMENT.currentRound >= TOURNAMENT.numRounds)
+      || (TOURNAMENT.format === 'elimination' && tables.length <= 1));
+}
+
+function addPlacementDecider() {
+  if (!scheduledTournamentComplete()) { alert('Finish the scheduled rounds before adding a decider.'); return; }
+  const place = Number(document.getElementById('decider-place').value);
+  const players = ['decider-a', 'decider-b'].map(id => Number(document.getElementById(id).value));
+  const existing = TOURNAMENT.deciders || [];
+  if (!Number.isInteger(place) || place < 1 || place >= TOURNAMENT.players.length
+    || players.some(i => !Number.isInteger(i) || !TOURNAMENT.players[i]) || players[0] === players[1]) {
+    alert('Choose two different players and a valid place.'); return;
+  }
+  if (existing.some(d => players.some(i => d.playerIndices.includes(i)) || Math.abs(d.place - place) < 2)) {
+    alert('These players or places already have a decider. Remove that decider first.'); return;
+  }
+  TOURNAMENT.deciders = [...existing, { place, playerIndices: players, result: null }];
+  saveTournamentState();
+  renderTMM();
+}
+
+function setDeciderWinner(index, winner, loserGames) {
+  if (!scheduledTournamentComplete()) { alert('Finish the scheduled rounds before recording a decider.'); return; }
+  const decider = TOURNAMENT.deciders?.[index];
+  if (!decider || decider.result || !decider.playerIndices.includes(winner)) {
+    alert('Choose a player in an undecided placement match.'); return;
+  }
+  decider.result = { placement: [winner, ...decider.playerIndices.filter(i => i !== winner)] };
+  if (isBestOf3()) decider.result.games = [2, loserGames === 1 ? 1 : 0];
+  saveTournamentState();
+  renderTMM();
+  ariaAnnounce(`${TOURNAMENT.players[winner].name} wins the place ${decider.place} decider.`);
+}
+
+function changeDecider(index, remove) {
+  if (!TOURNAMENT?.deciders?.[index]) { alert('Placement decider not found.'); return; }
+  if (remove) {
+    if (!confirm('Remove this placement decider and its result?')) return;
+    TOURNAMENT.deciders.splice(index, 1);
+  } else TOURNAMENT.deciders[index].result = null;
+  saveTournamentState();
+  renderTMM();
+}
+
+function placementDecidersHtml(controls = false) {
+  return (TOURNAMENT.deciders || []).map((d, index) => {
+    const winner = d.result?.placement[0];
+    return `<div class="pod-card${d.result ? ' pod-done' : ''}">
+      <div class="pod-header">Place ${d.place} / ${d.place + 1} decider</div>
+      <div class="pod-players">${d.playerIndices.map(i => escapeHtml(TOURNAMENT.players[i].name)).join(' vs ')}</div>
+      ${d.result ? `<div class="pod-winner-note">Winner: ${escapeHtml(TOURNAMENT.players[winner].name)}${d.result.games ? ` (${d.result.games.join('–')})` : ''} — place ${d.place}</div>` : '<div class="draft-note">Awaiting result</div>'}
+      ${controls ? `<div class="pod-player-row">
+        ${d.result ? `<button class="pod-unset-btn" onclick="changeDecider(${index},false)">Unset decider result</button>` : d.playerIndices.map(i =>
+          (isBestOf3() ? [0, 1] : [null]).map(lg => `<button class="pod-player-btn" onclick="setDeciderWinner(${index},${i},${lg})">${escapeHtml(TOURNAMENT.players[i].name)} wins${lg === null ? '' : ` 2–${lg}`}</button>`).join('')).join('')}
+        <button class="pod-unset-btn" onclick="changeDecider(${index},true)">Remove decider</button>
+      </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderPlacementDeciders() {
+  const complete = scheduledTournamentComplete();
+  document.getElementById('tmm-deciders-card').classList.toggle('hidden', !complete);
+  if (!complete) return;
+  const ranked = rankStandings(computeStandings());
+  const options = ranked.map(p => `<option value="${p._i}">${escapeHtml(p.name)} (${p.wins}–${p.losses})</option>`).join('');
+  document.getElementById('decider-a').innerHTML = options;
+  document.getElementById('decider-b').innerHTML = options;
+  document.getElementById('decider-b').selectedIndex = 1;
+  document.getElementById('decider-place').innerHTML = ranked.slice(0, -1).map((p, i) => `<option value="${i + 1}">${i + 1} / ${i + 2}</option>`).join('');
+  document.getElementById('decider-matches').innerHTML = placementDecidersHtml(true);
 }
 
 function fmtPct(x) { return Math.round(x * 100) + '%'; }
@@ -2775,6 +2876,7 @@ function updateModeScreenTmmHint() {
 /* ---- Render ---- */
 function renderTMM() {
   renderDraftHelper();
+  renderPlacementDeciders();
   const roundLabelSub = document.getElementById('tourn-round-label');
   const endEarlyBtn   = document.getElementById('tourn-end-early-btn');
 
@@ -2898,14 +3000,15 @@ function renderTMM() {
 
     if (isFinalRound) {
       // Elimination: the final's winner. Swiss: the top of the tiebroken standings.
-      const champ = TOURNAMENT.format === 'elimination'
+      const champ = TOURNAMENT.format === 'elimination' && !(TOURNAMENT.deciders || []).some(d => d.place === 1 && d.result)
         ? stats[tables.find(t => !t.bye)?.result.placement[0] ?? tables[0].playerIndices[0]]
         : standSorted[0];
+      const pendingDeciders = (TOURNAMENT.deciders || []).some(d => !d.result);
       actEl.innerHTML = `
-        <div style="color:var(--gold);font-size:1.15rem;font-weight:800;text-align:center">🏆 Tournament Complete!</div>
+        <div style="color:var(--gold);font-size:1.15rem;font-weight:800;text-align:center">${pendingDeciders ? 'Scheduled rounds complete — placement deciders pending' : '🏆 Tournament Complete!'}</div>
         <div style="color:var(--text);text-align:center;margin-top:.4rem">Champion: <strong style="color:${champ.color}">${escapeHtml(champ.name)}</strong> (${champ.points} pts)</div>
-        <button class="start-btn" style="max-width:300px;margin-top:.75rem;background:linear-gradient(90deg,var(--gold),var(--accent-end));box-shadow:0 4px 20px rgba(var(--gold-rgb),.4);color:#1a1200" id="tourn-congrats-btn" aria-label="Celebrate the champion">🎉 Congratulations</button>
-        <button class="start-btn" style="max-width:300px;margin-top:.6rem;background:rgba(var(--tint-rgb),.06);border:1px solid var(--border);box-shadow:none;color:var(--muted)" id="tourn-end-btn" aria-label="End tournament and return to mode select">Finish & Return to Mode Select</button>`;
+        <button class="start-btn" ${pendingDeciders ? 'disabled' : ''} style="max-width:300px;margin-top:.75rem;background:linear-gradient(90deg,var(--gold),var(--accent-end));box-shadow:0 4px 20px rgba(var(--gold-rgb),.4);color:#1a1200" id="tourn-congrats-btn" aria-label="Celebrate the champion">🎉 Congratulations</button>
+        <button class="start-btn" ${pendingDeciders ? 'disabled' : ''} style="max-width:300px;margin-top:.6rem;background:rgba(var(--tint-rgb),.06);border:1px solid var(--border);box-shadow:none;color:var(--muted)" id="tourn-end-btn" aria-label="End tournament and return to mode select">Finish & Return to Mode Select</button>`;
       document.getElementById('tourn-congrats-btn').addEventListener('click', () => {
         celebrateChampion(champ.name, champ.color);
       });
@@ -3328,6 +3431,9 @@ function updateDisplay() {
           : '';
         return `<div class="d-pair${t.result ? ' done' : ''}"><span class="tbl">Table ${i + 1}</span>${names}<span class="res">${res}</span></div>`;
       }).join('')}</div></section>`;
+    if (scheduledTournamentComplete() && TOURNAMENT.deciders?.length) {
+      html += `<section class="d-panel"><h2>Placement deciders</h2>${placementDecidersHtml()}</section>`;
+    }
   }
   root.innerHTML = html;
 }
@@ -4449,6 +4555,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Tournament Management screen
   document.getElementById('tourn-launch-btn').addEventListener('click', launchTournament);
+  document.getElementById('decider-add').addEventListener('click', addPlacementDecider);
   document.getElementById('tourn-back-btn').addEventListener('click', () => showScreen('mode'));
   document.getElementById('tourn-format-sel').addEventListener('change', renderTMM);
   document.getElementById('tourn-podsize-sel').addEventListener('change', renderTMM);

@@ -351,3 +351,133 @@ describe('Tournament completion (Swiss)', () => {
     assert.equal(isFinal, true);
   });
 });
+
+describe('Placement deciders', () => {
+  async function completed({ bestOf = 1, format = 'swiss' } = {}) {
+    const dom = await loadApp();
+    evalIn(dom, `
+      TOURNAMENT = createTournament(
+        ['Champion', 'Runner-up', 'Saku', '<Balrog>'].map(name => ({name, color:'#111'})),
+        '${format}', 3, 2, ${bestOf});
+      TOURNAMENT.started = true;
+      TOURNAMENT.currentRound = ${format === 'swiss' ? 3 : 2};
+      TOURNAMENT.rounds = [
+        [{playerIndices:[0,2], result:{placement:[0,2]}, bye:false},
+         {playerIndices:[1,3], result:{placement:[1,3]}, bye:false}],
+        [{playerIndices:[0,3], result:{placement:[0,3]}, bye:false},
+         {playerIndices:[1,2], result:{placement:[1,2]}, bye:false}],
+        [{playerIndices:[0,1], result:{placement:[0,1]}, bye:false},
+         {playerIndices:[2,3], result:{placement:[2,3]}, bye:false}]
+      ];
+      ${format === 'elimination' ? `TOURNAMENT.rounds = [TOURNAMENT.rounds[0], [TOURNAMENT.rounds[2][0]]];` : ''}
+      renderTMM();
+    `);
+    return dom;
+  }
+
+  function add(dom, place = 3, a = 2, b = 3) {
+    setValue(dom, '#decider-place', String(place));
+    setValue(dom, '#decider-a', String(a));
+    setValue(dom, '#decider-b', String(b));
+    click(dom, '#decider-add');
+  }
+
+  test('only becomes available after scheduled results and rejects premature matches', async () => {
+    const dom = await completed();
+    evalIn(dom, 'unsetPodResult(2,0)');
+    assert.ok($id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+    evalIn(dom, 'addPlacementDecider()');
+    assert.match(dom.window.__lastAlert, /Finish the scheduled rounds/);
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders'), undefined);
+    evalIn(dom, 'setPodWinner(2,0,0)');
+    assert.ok(!$id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+  });
+
+  test('third-place result changes board order without altering scheduled points, records or pairings', async () => {
+    const dom = await completed();
+    const rounds = evalJSON(dom, 'TOURNAMENT.rounds');
+    const stats = evalJSON(dom, 'computeStandings()');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 2, 3]);
+    add(dom);
+    assert.ok($id(dom, 'tourn-end-btn').disabled);
+    assert.ok($id(dom, 'tourn-congrats-btn').disabled);
+    assert.deepEqual(evalJSON(dom, 'TOURNAMENT.deciders[0].playerIndices'), [2, 3]);
+    evalIn(dom, 'setDeciderWinner(0,3)');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 3, 2]);
+    assert.deepEqual(evalJSON(dom, 'computeStandings()'), stats);
+    assert.deepEqual(evalJSON(dom, 'TOURNAMENT.rounds'), rounds);
+    assert.match($id(dom, 'decider-matches').textContent, /Winner: <Balrog> — place 3/);
+    assert.equal($all(dom, '#tourn-standings-body tr')[2].children[1].textContent, '<Balrog>');
+    assert.ok(!$id(dom, 'tourn-end-btn').disabled);
+    assert.ok(!$id(dom, 'tourn-congrats-btn').disabled);
+    evalIn(dom, 'changeDecider(0,false)');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 2, 3]);
+    assert.ok($id(dom, 'tourn-end-btn').disabled);
+    dom.window.confirm = () => false;
+    evalIn(dom, 'changeDecider(0,true)');
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders.length'), 1);
+    dom.window.confirm = () => true;
+    evalIn(dom, 'changeDecider(0,true)');
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders.length'), 0);
+    assert.ok(!$id(dom, 'tourn-end-btn').disabled);
+  });
+
+  test('supports multiple disjoint deciders and rejects conflicting players, places and invalid winners', async () => {
+    const dom = await completed();
+    add(dom);
+    add(dom, 1, 0, 2);
+    assert.match(dom.window.__lastAlert, /already have a decider/);
+    add(dom, 2, 0, 1);
+    assert.match(dom.window.__lastAlert, /already have a decider/);
+    add(dom, 1, 0, 0);
+    assert.match(dom.window.__lastAlert, /two different players/);
+    add(dom, 1, 0, 1);
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders.length'), 2);
+    evalIn(dom, 'setDeciderWinner(0,0)');
+    assert.match(dom.window.__lastAlert, /Choose a player/);
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders[0].result'), null);
+    evalIn(dom, 'setDeciderWinner(0,3); setDeciderWinner(1,1)');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [1, 0, 3, 2]);
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Runner-up/);
+    evalIn(dom, 'setDeciderWinner(1,0)');
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders[1].result.placement[0]'), 1);
+  });
+
+  test('persists BO3 results, displays them on the projector and suspends overrides when scheduled results are unset', async () => {
+    const dom = await completed({ bestOf: 3 });
+    add(dom);
+    assert.match($id(dom, 'decider-matches').textContent, /<Balrog> wins 2–1/);
+    evalIn(dom, 'setDeciderWinner(0,3,1)');
+    assert.deepEqual(evalJSON(dom, 'TOURNAMENT.deciders[0].result.games'), [2, 1]);
+    const raw = dom.window.localStorage.getItem('idtapthat_tmm');
+    const restored = await loadApp({ seedLocalStorage: { idtapthat_tmm: raw } });
+    click(restored, '#mode-tmm-btn');
+    assert.deepEqual(evalJSON(restored, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 3, 2]);
+    restored.window.open = () => null;
+    click(restored, '#tmm-display-btn');
+    const doc = restored.window.document.querySelector('#tmm-display-frame-wrap iframe').contentDocument;
+    assert.match(doc.body.textContent, /Placement deciders.*Winner: <Balrog> \(2–1\) — place 3/s);
+    assert.equal(doc.querySelectorAll('.pod-card button').length, 0);
+    assert.equal(doc.querySelectorAll('tbody tr')[2].children[1].textContent, '<Balrog>');
+    evalIn(restored, 'unsetPodResult(2,0)');
+    assert.ok($id(restored, 'tmm-deciders-card').classList.contains('hidden'));
+    assert.doesNotMatch(doc.body.textContent, /Placement deciders/);
+    evalIn(restored, 'setDeciderWinner(0,2)');
+    assert.match(restored.window.__lastAlert, /Finish the scheduled rounds/);
+    evalIn(restored, 'setPodWinner(2,0,0)');
+    assert.deepEqual(evalJSON(restored, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 3, 2]);
+    click(restored, '#tmm-display-close');
+  });
+
+  test('allows an elimination bronze match without changing the bracket champion', async () => {
+    const dom = await completed({ format: 'elimination' });
+    assert.ok(!$id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+    add(dom);
+    evalIn(dom, 'setDeciderWinner(0,3)');
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Champion/);
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 3, 2]);
+    add(dom, 1, 0, 1);
+    evalIn(dom, 'setDeciderWinner(1,1)');
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Runner-up/);
+  });
+});
