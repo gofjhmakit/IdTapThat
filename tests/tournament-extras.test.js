@@ -185,6 +185,160 @@ describe('Draft seating', () => {
   });
 });
 
+describe('Draft helper', () => {
+  function roster(dom, names = ['A', 'B', 'C', 'D', 'E']) {
+    click(dom, '#mode-tmm-btn');
+    for (const name of names) {
+      setValue(dom, '#tmm-roster-name', name);
+      click(dom, '#tmm-roster-add-btn');
+    }
+    click(dom, '#draft-enabled');
+  }
+
+  test('is optional and updates preparation totals as the roster and pack sizes change', async () => {
+    const dom = await loadApp();
+    assert.ok($id(dom, 'draft-helper').classList.contains('hidden'));
+    roster(dom);
+    assert.match($id(dom, 'draft-plan').textContent, /15 packs.*225 draftable cards.*45 cards/);
+    setValue(dom, '#draft-packs', '7, 2');
+    assert.match($id(dom, 'draft-plan').textContent, /10 packs.*45 draftable cards.*9 cards/);
+    click(dom, '.tmm-roster-chip-remove');
+    assert.match($id(dom, 'draft-plan').textContent, /4 players.*36 draftable cards/);
+    click(dom, '#draft-enabled');
+    click(dom, '#tourn-launch-btn');
+    assert.equal(evalJSON(dom, 'TOURNAMENT.players.length'), 4);
+    assert.ok($id(dom, 'draft-helper').classList.contains('hidden'));
+  });
+
+  test('uses applied seating, counts each pick and lap, reverses for the next pack, and finishes exactly', async () => {
+    const dom = await loadApp();
+    roster(dom);
+    evalIn(dom, 'seatingDraw = [4, 2, 0, 3, 1]; applySeating()');
+    setValue(dom, '#draft-packs', '7, 2');
+    click(dom, '#draft-start');
+    assert.deepEqual(evalJSON(dom, 'draftHelper.session.players.map(p => p.name)'), ['E', 'C', 'A', 'D', 'B']);
+    assert.match($id(dom, 'draft-status').textContent, /Open a new 7-card pack/);
+    assert.match($id(dom, 'draft-counts').textContent, /7 cards in the pack, 0 cards.*After picking: 6 in the pack, 1 in the pool/);
+    click(dom, '#draft-next');
+    assert.deepEqual($all(dom, '#draft-seats tr')[0].textContent.match(/[ECB]/g), ['E', 'B', 'C']);
+    for (let i = 0; i < 4; i++) click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /passed 5 time\(s\), completing 1 full lap/);
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '1. E');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-counts').textContent, /After picking: 0 in the pack, 7 in the pool.*Pack empty/);
+    assert.equal($id(dom, 'draft-next').textContent, 'Everyone picked - open next pack');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /Pack 2 of 2, pick 1 of 2.*right \/ counterclockwise/);
+    assert.match($id(dom, 'draft-counts').textContent, /2 cards in the pack, 7 cards/);
+    assert.equal($all(dom, '#draft-seats tr')[0].children[2].textContent, '5. B');
+    click(dom, '#draft-next');
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '2. C');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /complete! Each player has 9 drafted cards/);
+    assert.ok($id(dom, 'draft-next').disabled);
+    click(dom, '#draft-prev');
+    assert.match($id(dom, 'draft-status').textContent, /Pack 2 of 2, pick 2 of 2/);
+    assert.ok(!$id(dom, 'draft-next').disabled);
+  });
+
+  test('supports right-first passing with two players and single-card packs', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B']);
+    setValue(dom, '#draft-packs', '2, 1');
+    setValue(dom, '#draft-direction', 'right');
+    click(dom, '#draft-start');
+    assert.ok($id(dom, 'draft-prev').disabled);
+    assert.equal($all(dom, '#draft-seats tr')[0].children[2].textContent, '2. B');
+    click(dom, '#draft-next');
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '2. B');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /Open a new 1-card pack.*left \/ clockwise/);
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /Each player has 3 drafted cards/);
+  });
+
+  test('rejects invalid pack sizes, invalid supply and insufficient supply without starting', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B']);
+    for (const value of ['', '15,', '0, 15', '-1', '1.5', 'abc', '1001']) {
+      setValue(dom, '#draft-packs', value);
+      assert.ok($id(dom, 'draft-start').disabled, value);
+      evalIn(dom, 'startDraftHelper()');
+      assert.equal(evalJSON(dom, 'draftHelper.session'), null);
+      assert.match(dom.window.__lastAlert, /pack sizes/);
+    }
+    setValue(dom, '#draft-packs', '3, 2');
+    setValue(dom, '#draft-available', '9');
+    assert.match($id(dom, 'draft-plan').textContent, /Short by 1 cards/);
+    evalIn(dom, 'startDraftHelper()');
+    assert.match(dom.window.__lastAlert, /needs 10 draftable cards/);
+    setValue(dom, '#draft-available', '10.5');
+    assert.match($id(dom, 'draft-plan').textContent, /positive whole number/);
+    setValue(dom, '#draft-available', '10');
+    assert.ok(!$id(dom, 'draft-start').disabled);
+    click(dom, '#draft-start');
+    assert.equal(evalJSON(dom, 'draftHelper.session.step'), 0);
+  });
+
+  test('snapshots seating, survives hiding and reload, and resets independently of tournament results', async () => {
+    const dom = await loadApp();
+    roster(dom, ['<A>', 'B', 'C']);
+    setValue(dom, '#draft-name', '<Tolkien>');
+    setValue(dom, '#draft-packs', '3, 2');
+    click(dom, '#draft-start');
+    click(dom, '#draft-next');
+    assert.equal($all(dom, '#draft-seats tr')[0].children[0].textContent, '1. <A>');
+    assert.equal($all(dom, '#draft-seats a').length, 0);
+    setValue(dom, '#tmm-roster-name', 'D');
+    click(dom, '#tmm-roster-add-btn');
+    assert.equal($all(dom, '#draft-seats tr').length, 3);
+    click(dom, '#tourn-launch-btn');
+    evalIn(dom, 'setPodWinner(0, 0, TOURNAMENT.rounds[0][0].playerIndices[0])');
+    const results = evalJSON(dom, 'TOURNAMENT.rounds');
+    click(dom, '#draft-enabled');
+    const restored = await loadApp({ seedLocalStorage: {
+      idtapthat_draft: dom.window.localStorage.getItem('idtapthat_draft'),
+      idtapthat_tmm: dom.window.localStorage.getItem('idtapthat_tmm'),
+    } });
+    click(restored, '#mode-tmm-btn');
+    assert.ok($id(restored, 'draft-helper').classList.contains('hidden'));
+    click(restored, '#draft-enabled');
+    assert.match($id(restored, 'draft-status').textContent, /<Tolkien> - Pack 1 of 2, pick 2 of 3/);
+    assert.ok($id(restored, 'draft-packs').disabled);
+    click(restored, '#draft-reset');
+    assert.equal(evalJSON(restored, 'draftHelper.session'), null);
+    assert.ok(!$id(restored, 'draft-packs').disabled);
+    assert.match($id(restored, 'draft-plan').textContent, /4 players/);
+    assert.deepEqual(evalJSON(restored, 'TOURNAMENT.rounds'), results);
+  });
+
+  test('reports corrupted saves and storage failures explicitly', async () => {
+    const dom = await loadApp({ seedLocalStorage: { idtapthat_draft: '{"enabled":true,"session":{}}' } });
+    assert.match(dom.window.__lastAlert, /Could not restore/);
+    roster(dom, ['A', 'B']);
+    dom.window.Storage.prototype.setItem = () => { throw new Error('Storage full'); };
+    click(dom, '#draft-start');
+    assert.match(dom.window.__lastAlert, /Could not save draft progress/);
+    assert.match($id(dom, 'draft-status').textContent, /pick 1 of 15/);
+  });
+
+  test('restores the pre-tournament draft roster so a reload does not prevent launching seated pairings', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B', 'C', 'D']);
+    evalIn(dom, 'seatingDraw = [3, 1, 0, 2]; applySeating()');
+    click(dom, '#draft-start');
+    click(dom, '#draft-next');
+    const restored = await loadApp({ seedLocalStorage: {
+      idtapthat_draft: dom.window.localStorage.getItem('idtapthat_draft'),
+    } });
+    click(restored, '#mode-tmm-btn');
+    assert.deepEqual(evalJSON(restored, 'tmmRosterDraft.map(p => p.name)'), ['D', 'B', 'A', 'C']);
+    click(restored, '#tourn-launch-btn');
+    assert.deepEqual(evalJSON(restored, 'TOURNAMENT.rounds[0].map(t => t.playerIndices)'), [[0, 2], [1, 3]]);
+    assert.equal(evalJSON(restored, 'draftHelper.session.step'), 1);
+  });
+});
+
 describe('Match timer', () => {
   test('is off by default and toggles from the tools row', async () => {
     const dom = await loadApp();
