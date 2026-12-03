@@ -210,6 +210,23 @@ describe('Draft helper', () => {
     assert.ok($id(dom, 'draft-helper').classList.contains('hidden'));
   });
 
+  test('allocates only the needed packs from the Tolkien cube and reports unused cards or shortages', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']);
+    assert.match($id(dom, 'draft-helper').textContent, /870 cards, enough for 58 packs of 15 cards/);
+    assert.match($id(dom, 'draft-plan').textContent, /24 packs.*360 draftable cards.*510 cards remain unused/);
+    setValue(dom, '#draft-pick-count', '2');
+    assert.match($id(dom, 'draft-plan').textContent, /24 packs.*360 draftable cards.*510 cards remain unused/);
+    setValue(dom, '#draft-packs', '15, 15, 15, 15, 15, 15, 15');
+    assert.match($id(dom, 'draft-plan').textContent, /56 packs.*840 draftable cards.*30 cards remain unused/);
+    assert.ok(!$id(dom, 'draft-start').disabled);
+    setValue(dom, '#draft-packs', '15, 15, 15, 15, 15, 15, 15, 15');
+    assert.match($id(dom, 'draft-plan').textContent, /64 packs.*960 draftable cards.*Short by 90 cards/);
+    assert.ok($id(dom, 'draft-start').disabled);
+    setValue(dom, '#draft-available', '');
+    assert.ok(!$id(dom, 'draft-start').disabled);
+  });
+
   test('uses applied seating, counts each pick and lap, reverses for the next pack, and finishes exactly', async () => {
     const dom = await loadApp();
     roster(dom);
@@ -320,6 +337,108 @@ describe('Draft helper', () => {
     click(dom, '#draft-start');
     assert.match(dom.window.__lastAlert, /Could not save draft progress/);
     assert.match($id(dom, 'draft-status').textContent, /pick 1 of 15/);
+  });
+
+  test('two cards per pass tracks passes independently of cards, handles a short final pick and reverses packs', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B', 'C']);
+    setValue(dom, '#draft-packs', '9, 4');
+    setValue(dom, '#draft-pick-count', '2');
+    assert.match($id(dom, 'draft-plan').textContent, /39 draftable cards.*13 cards.*up to 2 card/);
+    click(dom, '#draft-start');
+    assert.ok($id(dom, 'draft-pick-count').disabled);
+    assert.match($id(dom, 'draft-status').textContent, /pick 1 of 5/);
+    assert.match($id(dom, 'draft-counts').textContent, /Take 2 card.*9 cards in the pack, 0 cards.*After picking: 7 in the pack, 2 in the pool/);
+    click(dom, '#draft-next');
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '3. C');
+    click(dom, '#draft-next');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /passed 3 time\(s\), completing 1 full lap/);
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '1. A');
+    assert.match($id(dom, 'draft-counts').textContent, /3 cards in the pack, 6 cards.*After picking: 1 in the pack, 8 in the pool/);
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-counts').textContent, /Take 1 card\(s\) each \(only these remain\).*After picking: 0 in the pack, 9 in the pool/);
+    assert.equal($all(dom, '#draft-seats tr')[0].children[2].textContent, '-');
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /Pack 2 of 2, pick 1 of 2.*right \/ counterclockwise/);
+    assert.match($id(dom, 'draft-counts').textContent, /4 cards in the pack, 9 cards/);
+    click(dom, '#draft-prev');
+    assert.match($id(dom, 'draft-status').textContent, /Pack 1 of 2, pick 5 of 5/);
+    assert.match($id(dom, 'draft-counts').textContent, /1 cards in the pack, 8 cards/);
+    click(dom, '#draft-next');
+    click(dom, '#draft-next');
+    assert.equal($all(dom, '#draft-seats tr')[0].children[1].textContent, '2. B');
+    assert.match($id(dom, 'draft-counts').textContent, /After picking: 0 in the pack, 13 in the pool/);
+    assert.equal($id(dom, 'draft-next').textContent, 'Everyone picked - finish draft');
+    click(dom, '#draft-next');
+    assert.equal(evalJSON(dom, 'draftHelper.session.step'), 7);
+    assert.match($id(dom, 'draft-status').textContent, /complete! Each player has 13 drafted cards/);
+    assert.ok($id(dom, 'draft-next').disabled);
+    click(dom, '#draft-prev');
+    assert.match($id(dom, 'draft-counts').textContent, /2 cards in the pack, 11 cards/);
+  });
+
+  test('rejects invalid cards per pass and allows a pick larger than the remaining pack', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B']);
+    for (const value of ['', '0', '-1', '1.5', '1001', 'abc']) {
+      setValue(dom, '#draft-pick-count', value);
+      assert.ok($id(dom, 'draft-start').disabled, value);
+      evalIn(dom, 'startDraftHelper()');
+      assert.equal(evalJSON(dom, 'draftHelper.session'), null);
+      assert.match(dom.window.__lastAlert, /Cards picked per pass must be a whole number/);
+    }
+    setValue(dom, '#draft-pick-count', '3');
+    setValue(dom, '#draft-packs', '2, 1');
+    click(dom, '#draft-start');
+    assert.match($id(dom, 'draft-counts').textContent, /Take 2 card.*only these remain.*After picking: 0 in the pack, 2 in the pool/);
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-counts').textContent, /Take 1 card.*After picking: 0 in the pack, 3 in the pool/);
+    click(dom, '#draft-next');
+    assert.match($id(dom, 'draft-status').textContent, /complete! Each player has 3 drafted cards/);
+    assert.equal(evalJSON(dom, 'draftHelper.session.step'), 2);
+  });
+
+  test('persists cards per pass and validates saved progress against pick count rather than card count', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B']);
+    setValue(dom, '#draft-packs', '5, 4');
+    setValue(dom, '#draft-pick-count', '2');
+    click(dom, '#draft-start');
+    for (let i = 0; i < 3; i++) click(dom, '#draft-next');
+    const raw = dom.window.localStorage.getItem('idtapthat_draft');
+    const restored = await loadApp({ seedLocalStorage: { idtapthat_draft: raw } });
+    click(restored, '#mode-tmm-btn');
+    assert.equal($id(restored, 'draft-pick-count').value, '2');
+    assert.ok($id(restored, 'draft-pick-count').disabled);
+    assert.match($id(restored, 'draft-status').textContent, /Pack 2 of 2, pick 1 of 2/);
+    assert.match($id(restored, 'draft-counts').textContent, /4 cards in the pack, 5 cards/);
+    const invalid = JSON.parse(raw);
+    invalid.session.step = 6; // Only five picks exist, although there are nine cards.
+    const corrupt = await loadApp({ seedLocalStorage: { idtapthat_draft: JSON.stringify(invalid) } });
+    assert.match(corrupt.window.__lastAlert, /Could not restore/);
+    assert.equal(evalJSON(corrupt, 'draftHelper.session'), null);
+    click(restored, '#draft-reset');
+    assert.ok(!$id(restored, 'draft-pick-count').disabled);
+  });
+
+  test('migrates existing one-card draft saves without changing their progress', async () => {
+    const dom = await loadApp();
+    roster(dom, ['A', 'B']);
+    setValue(dom, '#draft-packs', '3, 2');
+    click(dom, '#draft-start');
+    for (let i = 0; i < 3; i++) click(dom, '#draft-next');
+    const legacy = JSON.parse(dom.window.localStorage.getItem('idtapthat_draft'));
+    delete legacy.cardsPerPick;
+    const restored = await loadApp({ seedLocalStorage: { idtapthat_draft: JSON.stringify(legacy) } });
+    click(restored, '#mode-tmm-btn');
+    assert.equal(restored.window.__lastAlert, undefined);
+    assert.equal($id(restored, 'draft-pick-count').value, '1');
+    assert.match($id(restored, 'draft-status').textContent, /Pack 2 of 2, pick 1 of 2/);
+    assert.match($id(restored, 'draft-counts').textContent, /2 cards in the pack, 3 cards/);
+    click(restored, '#draft-next');
+    click(restored, '#draft-next');
+    assert.match($id(restored, 'draft-status').textContent, /complete! Each player has 5 drafted cards/);
   });
 
   test('restores the pre-tournament draft roster so a reload does not prevent launching seated pairings', async () => {
