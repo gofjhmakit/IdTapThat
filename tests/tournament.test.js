@@ -498,6 +498,19 @@ describe('Placement deciders', () => {
     assert.match($id(dom, 'tourn-actions').textContent, /Champion: Runner-up/);
   });
 
+  test('an incomplete semifinal suspends the bronze decider for champion and celebration', async () => {
+    const dom = await completed({ format: 'elimination' });
+    add(dom);
+    evalIn(dom, 'setDeciderWinner(0,3); unsetPodResult(0,0)');
+    assert.ok($id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Champion/);
+    click(dom, '#tourn-congrats-btn');
+    assert.equal($id(dom, 'champion-modal-name').textContent, 'Champion');
+    evalIn(dom, 'setPodWinner(0,0,0)');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [0, 1, 3, 2]);
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Champion/);
+  });
+
   test('an elimination lower-place decider that displaces the finalist updates champion and celebration', async () => {
     const dom = await completed({ format: 'elimination' });
     add(dom, 3, 0, 2);

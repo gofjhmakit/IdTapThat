@@ -3003,7 +3003,7 @@ function renderTMM() {
       // Elimination: the final's winner unless displaced by a decider. Swiss: the top of the standings.
       const bracketChamp = TOURNAMENT.format === 'elimination'
         ? stats[tables.find(t => !t.bye)?.result.placement[0] ?? tables[0].playerIndices[0]] : null;
-      const champ = bracketChamp && (!(TOURNAMENT.deciders || []).some(d => d.result) || standSorted[0]._i === bracketChamp._i)
+      const champ = bracketChamp && (!scheduledTournamentComplete() || !(TOURNAMENT.deciders || []).some(d => d.result) || standSorted[0]._i === bracketChamp._i)
         ? bracketChamp : standSorted[0];
       const pendingDeciders = (TOURNAMENT.deciders || []).some(d => !d.result);
       actEl.innerHTML = `
