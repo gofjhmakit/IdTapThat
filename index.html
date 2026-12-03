@@ -1777,7 +1777,8 @@ input  { font-family: inherit; color: var(--text); }
   <div class="setup-card" id="tmm-draft-card">
     <label><input type="checkbox" id="draft-enabled"> Use optional draft helper</label>
     <div id="draft-helper" class="hidden">
-      <p class="draft-note">One pick per player, then pass together. Suggested cube setup: 3 packs of 15 cards per player. For sealed boosters, count only draftable cards (exclude tokens, ads, or anything removed before drafting).</p>
+      <p class="draft-note">Each player takes the configured number of cards, then pass together. If fewer cards remain, take all remaining cards. Suggested cube setup: 3 packs of 15 cards per player. For sealed boosters, count only draftable cards (exclude tokens, ads, or anything removed before drafting).</p>
+      <p class="draft-note">Tolkien cube reference: 870 cards, enough for 58 packs of 15 cards. Prepare only the packs needed for your players and settings; the rest stay unused. Change the available-card count for other cubes or boosters.</p>
       <div class="draft-fields">
         <label>Cube / booster name
           <input id="draft-name" class="name-input" maxlength="80" value="Tolkien cube">
@@ -1785,8 +1786,11 @@ input  { font-family: inherit; color: var(--text); }
         <label>Cards in each pack (comma-separated)
           <input id="draft-packs" class="name-input" value="15, 15, 15" aria-describedby="draft-plan">
         </label>
+        <label>Cards picked per pass
+          <input id="draft-pick-count" type="number" class="name-input" min="1" max="1000" step="1" value="1" aria-describedby="draft-plan">
+        </label>
         <label>Available draftable cards (optional)
-          <input id="draft-available" type="number" class="name-input" min="1" step="1" placeholder="e.g. 360">
+          <input id="draft-available" type="number" class="name-input" min="1" step="1" value="870" placeholder="e.g. 870">
         </label>
         <label>First pack passes
           <select id="draft-direction" class="tourn-select">
@@ -2287,6 +2291,9 @@ function draftConfigError(config) {
   if (!sizes.length || sizes.length > 100 || sizes.some(n => !Number.isInteger(n) || n < 1 || n > 1000)) {
     return 'Enter 1 to 100 pack sizes, each a whole number from 1 to 1000 (e.g. 15, 15, 15).';
   }
+  if (!Number.isInteger(Number(config.cardsPerPick)) || Number(config.cardsPerPick) < 1 || Number(config.cardsPerPick) > 1000) {
+    return 'Cards picked per pass must be a whole number from 1 to 1000.';
+  }
   if (config.available.trim() && (!Number.isSafeInteger(Number(config.available)) || Number(config.available) < 1)) {
     return 'Available cards must be a positive whole number, or leave it blank.';
   }
@@ -2294,20 +2301,22 @@ function draftConfigError(config) {
 }
 
 function loadDraftHelper() {
-  const defaults = { enabled: false, name: 'Tolkien cube', packSizes: '15, 15, 15', available: '', direction: 'left', session: null };
+  const defaults = { enabled: false, name: 'Tolkien cube', packSizes: '15, 15, 15', cardsPerPick: '1', available: '870', direction: 'left', session: null };
   try {
     const raw = localStorage.getItem(DRAFT_KEY);
     if (!raw) return defaults;
     const state = JSON.parse(raw);
+    // Older saves counted one card per pick, so their step values remain valid.
+    if (state && state.cardsPerPick === undefined) state.cardsPerPick = '1';
     if (!state || typeof state.enabled !== 'boolean'
-      || !['name', 'packSizes', 'available'].every(k => typeof state[k] === 'string')
+      || !['name', 'packSizes', 'cardsPerPick', 'available'].every(k => typeof state[k] === 'string')
       || !['left', 'right'].includes(state.direction)) throw new Error('Invalid draft settings');
     if (state.session !== null) {
       const s = state.session;
-      const total = state.packSizes.split(',').reduce((sum, n) => sum + Number(n), 0);
+      const totalPicks = state.packSizes.split(',').reduce((sum, n) => sum + Math.ceil(Number(n) / Number(state.cardsPerPick)), 0);
       if (draftConfigError(state) || !s || !Array.isArray(s.players) || s.players.length < 2
         || s.players.some(p => !p || typeof p.name !== 'string')
-        || !Number.isInteger(s.step) || s.step < 0 || s.step > total) throw new Error('Invalid draft progress');
+        || !Number.isInteger(s.step) || s.step < 0 || s.step > totalPicks) throw new Error('Invalid draft progress');
     }
     return state;
   } catch (e) {
@@ -2336,12 +2345,16 @@ function draftPlayers() {
 
 function draftPosition() {
   const sizes = draftHelper.packSizes.split(',').map(Number);
+  const cardsPerPick = Number(draftHelper.cardsPerPick);
+  const picksPerPack = sizes.map(n => Math.ceil(n / cardsPerPick));
   let pick = draftHelper.session.step;
   let pack = 0;
-  while (pack < sizes.length && pick >= sizes[pack]) pick -= sizes[pack++];
+  while (pack < sizes.length && pick >= picksPerPack[pack]) pick -= picksPerPack[pack++];
   return {
-    pack, pick, sizes,
+    pack, pick, sizes, cardsPerPick, picksPerPack,
     total: sizes.reduce((sum, n) => sum + n, 0),
+    totalPicks: picksPerPack.reduce((sum, n) => sum + n, 0),
+    drafted: sizes.slice(0, pack).reduce((sum, n) => sum + n, 0) + pick * cardsPerPick,
     direction: (draftHelper.direction === 'left' ? 1 : -1) * (pack % 2 ? -1 : 1),
   };
 }
@@ -2350,7 +2363,7 @@ function renderDraftHelper() {
   document.getElementById('draft-enabled').checked = draftHelper.enabled;
   document.getElementById('draft-helper').classList.toggle('hidden', !draftHelper.enabled);
   const active = !!draftHelper.session;
-  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
+  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-pick-count', 'cardsPerPick'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
     const input = document.getElementById(id);
     input.value = draftHelper[field];
     input.disabled = active;
@@ -2363,6 +2376,7 @@ function renderDraftHelper() {
   const available = draftHelper.available.trim() ? Number(draftHelper.available) : null;
   const shortage = available !== null && available < needed;
   document.getElementById('draft-plan').textContent = error || `${players.length} players: prepare ${players.length * sizes.length} packs (${sizes.length} per player), ${needed} draftable cards total. Each player finishes with ${perPlayer} cards.`
+    + ` Take up to ${Number(draftHelper.cardsPerPick)} card(s) per pick, then pass once.`
     + (available === null ? '' : shortage ? ` Short by ${needed - available} cards; add cards or reduce pack sizes.` : ` ${available - needed} cards remain unused.`)
     + (players.length < 2 ? ' Add at least 2 players to start.' : '');
   document.getElementById('draft-start').classList.toggle('hidden', active);
@@ -2370,25 +2384,27 @@ function renderDraftHelper() {
   document.getElementById('draft-progress').classList.toggle('hidden', !active);
   if (!active) return;
 
-  const { pack, pick, total, direction } = draftPosition();
+  const { pack, pick, total, totalPicks, drafted, cardsPerPick, picksPerPack, direction } = draftPosition();
   const step = draftHelper.session.step;
-  const complete = step === total;
-  const remaining = complete ? 0 : sizes[pack] - pick;
+  const complete = step === totalPicks;
+  const remaining = complete ? 0 : sizes[pack] - pick * cardsPerPick;
+  const take = Math.min(cardsPerPick, remaining);
+  const afterPick = remaining - take;
   const passName = direction === 1 ? 'left / clockwise' : 'right / counterclockwise';
   document.getElementById('draft-status').textContent = complete
     ? `${draftHelper.name || 'Draft'} complete! Each player has ${total} drafted cards.`
-    : `${draftHelper.name || 'Draft'} - Pack ${pack + 1} of ${sizes.length}, pick ${pick + 1} of ${sizes[pack]}. ${pick === 0 ? `Open a new ${sizes[pack]}-card pack each.` : `This pack has passed ${pick} time(s), completing ${Math.floor(pick / players.length)} full lap(s).`} Pass ${passName}.`;
+    : `${draftHelper.name || 'Draft'} - Pack ${pack + 1} of ${sizes.length}, pick ${pick + 1} of ${picksPerPack[pack]}. ${pick === 0 ? `Open a new ${sizes[pack]}-card pack each.` : `This pack has passed ${pick} time(s), completing ${Math.floor(pick / players.length)} full lap(s).`} Pass ${passName}.`;
   document.getElementById('draft-counts').textContent = complete
     ? 'No cards remain in packs. Ready to build decks; basic lands added for deckbuilding are not included in these counts.'
-    : `Before this pick: ${remaining} cards in the pack, ${step} cards in each player's drafted pool. After picking: ${remaining - 1} in the pack, ${step + 1} in the pool. ${remaining > 1 ? `Pass ${remaining - 1} cards; that is also the size of the pack you receive next.` : 'Pack empty - do not pass it.'}`;
+    : `Take ${take} card(s) each${take < cardsPerPick ? ' (only these remain)' : ''}. Before this pick: ${remaining} cards in the pack, ${drafted} cards in each player's drafted pool. After picking: ${afterPick} in the pack, ${drafted + take} in the pool. ${afterPick > 0 ? `Pass ${afterPick} cards; that is also the size of the pack you receive next.` : 'Pack empty - do not pass it.'}`;
   document.getElementById('draft-seats').innerHTML = players.map((p, i) => {
     const origin = (i - direction * pick % players.length + players.length) % players.length;
     const target = (i + direction + players.length) % players.length;
-    return `<tr><td>${i + 1}. ${escapeHtml(p.name)}</td><td>${complete ? '-' : `${origin + 1}. ${escapeHtml(players[origin].name)}`}</td><td>${complete || remaining === 1 ? '-' : `${target + 1}. ${escapeHtml(players[target].name)}`}</td></tr>`;
+    return `<tr><td>${i + 1}. ${escapeHtml(p.name)}</td><td>${complete ? '-' : `${origin + 1}. ${escapeHtml(players[origin].name)}`}</td><td>${complete || afterPick === 0 ? '-' : `${target + 1}. ${escapeHtml(players[target].name)}`}</td></tr>`;
   }).join('');
   document.getElementById('draft-prev').disabled = step === 0;
   document.getElementById('draft-next').disabled = complete;
-  document.getElementById('draft-next').textContent = remaining === 1
+  document.getElementById('draft-next').textContent = afterPick === 0
     ? pack === sizes.length - 1 ? 'Everyone picked - finish draft' : 'Everyone picked - open next pack'
     : 'Everyone picked - pass packs';
 }
@@ -2414,8 +2430,8 @@ function startDraftHelper() {
 
 function advanceDraftPick(delta) {
   if (!draftHelper.session) return;
-  const { total } = draftPosition();
-  draftHelper.session.step = Math.max(0, Math.min(total, draftHelper.session.step + delta));
+  const { totalPicks } = draftPosition();
+  draftHelper.session.step = Math.max(0, Math.min(totalPicks, draftHelper.session.step + delta));
   saveDraftHelper();
   renderDraftHelper();
 }
@@ -4460,7 +4476,7 @@ document.addEventListener('DOMContentLoaded', () => {
     saveDraftHelper();
     renderDraftHelper();
   });
-  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
+  for (const [id, field] of [['draft-name', 'name'], ['draft-packs', 'packSizes'], ['draft-pick-count', 'cardsPerPick'], ['draft-available', 'available'], ['draft-direction', 'direction']]) {
     document.getElementById(id).addEventListener('input', e => {
       draftHelper[field] = e.target.value;
       saveDraftHelper();
