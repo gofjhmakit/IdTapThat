@@ -393,6 +393,23 @@ describe('Placement deciders', () => {
     assert.ok(!$id(dom, 'tmm-deciders-card').classList.contains('hidden'));
   });
 
+  test('an unset earlier round suspends deciders until that result is restored', async () => {
+    const dom = await completed();
+    add(dom);
+    evalIn(dom, 'setDeciderWinner(0,3); unsetPodResult(0,0)');
+    assert.ok($id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'),
+      evalJSON(dom, '[...computeStandings()].sort((a,b) => b.points-a.points || b.omw-a.omw || b.gwp-a.gwp || b.ogw-a.ogw || a._i-b._i).map(p => p._i)'));
+    evalIn(dom, 'addPlacementDecider()');
+    assert.match(dom.window.__lastAlert, /Finish the scheduled rounds/);
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders.length'), 1);
+    evalIn(dom, 'changeDecider(0,false); setDeciderWinner(0,3)');
+    assert.match(dom.window.__lastAlert, /Finish the scheduled rounds/);
+    assert.equal(evalJSON(dom, 'TOURNAMENT.deciders[0].result'), null);
+    evalIn(dom, 'setPodWinner(0,0,0)');
+    assert.ok(!$id(dom, 'tmm-deciders-card').classList.contains('hidden'));
+  });
+
   test('third-place result changes board order without altering scheduled points, records or pairings', async () => {
     const dom = await completed();
     const rounds = evalJSON(dom, 'TOURNAMENT.rounds');
@@ -479,5 +496,15 @@ describe('Placement deciders', () => {
     add(dom, 1, 0, 1);
     evalIn(dom, 'setDeciderWinner(1,1)');
     assert.match($id(dom, 'tourn-actions').textContent, /Champion: Runner-up/);
+  });
+
+  test('an elimination lower-place decider that displaces the finalist updates champion and celebration', async () => {
+    const dom = await completed({ format: 'elimination' });
+    add(dom, 3, 0, 2);
+    evalIn(dom, 'setDeciderWinner(0,2)');
+    assert.deepEqual(evalJSON(dom, 'rankStandings(computeStandings()).map(p => p._i)'), [1, 3, 2, 0]);
+    assert.match($id(dom, 'tourn-actions').textContent, /Champion: Runner-up/);
+    click(dom, '#tourn-congrats-btn');
+    assert.equal($id(dom, 'champion-modal-name').textContent, 'Runner-up');
   });
 });

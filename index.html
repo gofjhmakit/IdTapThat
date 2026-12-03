@@ -2542,7 +2542,8 @@ function rankStandings(stats) {
 function scheduledTournamentComplete() {
   if (!TOURNAMENT?.started) return false;
   const tables = TOURNAMENT.rounds[TOURNAMENT.currentRound - 1] || [];
-  return tables.length > 0 && tables.every(t => t.result)
+  return tables.length > 0 && TOURNAMENT.rounds.length >= TOURNAMENT.currentRound
+    && TOURNAMENT.rounds.slice(0, TOURNAMENT.currentRound).every(round => round.length > 0 && round.every(t => t.result))
     && ((TOURNAMENT.format === 'swiss' && TOURNAMENT.currentRound >= TOURNAMENT.numRounds)
       || (TOURNAMENT.format === 'elimination' && tables.length <= 1));
 }
@@ -2999,10 +3000,11 @@ function renderTMM() {
       || (TOURNAMENT.format === 'elimination' && tables.length <= 1);
 
     if (isFinalRound) {
-      // Elimination: the final's winner. Swiss: the top of the tiebroken standings.
-      const champ = TOURNAMENT.format === 'elimination' && !(TOURNAMENT.deciders || []).some(d => d.place === 1 && d.result)
-        ? stats[tables.find(t => !t.bye)?.result.placement[0] ?? tables[0].playerIndices[0]]
-        : standSorted[0];
+      // Elimination: the final's winner unless displaced by a decider. Swiss: the top of the standings.
+      const bracketChamp = TOURNAMENT.format === 'elimination'
+        ? stats[tables.find(t => !t.bye)?.result.placement[0] ?? tables[0].playerIndices[0]] : null;
+      const champ = bracketChamp && (!(TOURNAMENT.deciders || []).some(d => d.result) || standSorted[0]._i === bracketChamp._i)
+        ? bracketChamp : standSorted[0];
       const pendingDeciders = (TOURNAMENT.deciders || []).some(d => !d.result);
       actEl.innerHTML = `
         <div style="color:var(--gold);font-size:1.15rem;font-weight:800;text-align:center">${pendingDeciders ? 'Scheduled rounds complete — placement deciders pending' : '🏆 Tournament Complete!'}</div>
