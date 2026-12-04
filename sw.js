@@ -3,7 +3,7 @@
    Caches all app assets for offline-first PWA support.
    ============================================================ */
 
-const CACHE_NAME = 'idtapthat-v7';
+const CACHE_NAME = 'idtapthat-v8';
 const PRECACHE   = ['/', '/index.html', '/manifest.json', '/sw.js'];
 
 /* Install: precache core assets */
